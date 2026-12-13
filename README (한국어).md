@@ -98,7 +98,7 @@ chmod 755 copy_for_youtube.sh
 ```
 
 ### 4단계: 파일 구조 확인
-`copy_for_youtube.py`와 `copy_for_youtube.sh`가 동일한 디렉토리에 있는지 확인 (셸 스크립트가 상대 경로 사용).
+`copy_for_youtube.py`와 `copy_for_youtube.sh`를 같은 디렉토리에 둡니다. 정시 복사와 일일 보고는 모두 셸 스크립트로 실행합니다. 스크립트는 `flock`(Linux의 util-linux 패키지)으로 한 번에 한 작업만 실행하고, 기존 작업이 진행 중이면 최대 30분 기다립니다.
 
 ## 사용 방법
 
