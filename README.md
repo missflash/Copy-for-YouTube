@@ -98,7 +98,7 @@ chmod 755 copy_for_youtube.sh
 ```
 
 ### Step 4: Verify File Structure
-Ensure `copy_for_youtube.py` and `copy_for_youtube.sh` are in the same directory (the shell script uses relative paths).
+Keep `copy_for_youtube.py` and `copy_for_youtube.sh` in the same directory. Run both scheduled copy and reporting jobs through the wrapper. It uses `flock` (from util-linux on Linux) to run one job at a time and waits up to 30 minutes when another run is active.
 
 ## Usage
 
