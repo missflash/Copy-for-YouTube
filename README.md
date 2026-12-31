@@ -80,6 +80,7 @@ Clone or download this repository to your system.
 **Configuration Options:**
 - `source_dir`: Directory to monitor for new video files. If the path contains `{year}` (for example `/volume1/photo/MF_{year}`), this year's and last year's folders are both scanned, so nothing needs editing in January. In December next year's folder is scanned too, if it exists. A missing year folder is skipped with a warning unless `backup_subdir` is set
 - `first_year`: Required with `{year}`. Folders older than this year are never scanned, which keeps old videos that are not in the database from being copied all at once
+- Synology's `@eaDir` folders (thumbnails and converted preview videos) are always skipped
 - `backup_subdir`: Backup folder inside the year folder, for example `iPhone_{year}` (optional, needs `{year}` in `source_dir`). When set, this year's folders are created automatically, and next year's from December. New folders get the owner of last year's folder; existing folders are never changed. With `stale_days` on, the daily report also asks you to switch the phone's backup destination until the new folder receives its first file
 - `upload_dir`: Target directory where files will be copied
 - `completed_dir`: Directory where processed files are moved

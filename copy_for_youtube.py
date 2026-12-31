@@ -279,6 +279,7 @@ def run_workflow(conn):
 
     for source_dir in existing_dirs:
         for root, dirs, files in os.walk(source_dir):
+            dirs[:] = [d for d in dirs if d != "@eaDir"]  # 시놀로지가 만든 미리보기 영상 제외
             for file in files:
                 if file.endswith(extensions):
                     full_path = os.path.join(root, file)
