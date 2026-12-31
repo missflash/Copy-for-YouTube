@@ -37,6 +37,8 @@ DB_PATH = config.get("db_path")
 MIN_SIZE_MB = config.get("min_size_mb", 100)
 WEBHOOK_URL = config.get("webhook_url")
 STALE_DAYS = config.get("stale_days", 0)  # 0이면 백업 멈춤 표시를 하지 않음
+LARGE_MB = config.get("large_mb", 0)  # 이보다 큰 영상은 SJVA 대신 직접 이어 올림. 0이면 사용하지 않음
+CREDENTIALS_DB = config.get("credentials_db")  # SJVA youtube_upload 플러그인의 DB
 EXTENSIONS = tuple(config.get("extensions", (".mp4", ".mov", ".MP4", ".MOV")))
 
 SVR_NAME = socket.gethostname().upper()
@@ -45,6 +47,11 @@ SVR_NAME = socket.gethostname().upper()
 if not all([SOURCE_DIR, UPLOAD_DIR, COMPLETED_DIR, DB_PATH]):
     print("Error: Missing required config values")
     sys.exit(1)
+
+if LARGE_MB and not CREDENTIALS_DB:
+    print("Error: 'large_mb' needs 'credentials_db'")
+    sys.exit(1)
+LARGE_DIR = os.path.join(UPLOAD_DIR, "Large")  # SJVA는 하위 폴더를 올리지 않음
 
 # source_dir에 {year}가 있으면 올해와 작년 폴더를 함께 스캔 (연초에 늦게 동기화되는 작년 영상 대비)
 # 12월에는 백업 위치를 미리 바꾸는 경우를 위해 내년 폴더도 포함
@@ -98,6 +105,8 @@ def prepare_year_dirs(now):
 
 # Ensure required directories exist (create them if necessary)
 required_dirs = [("UPLOAD_DIR", UPLOAD_DIR), ("COMPLETED_DIR", COMPLETED_DIR)]
+if LARGE_MB:
+    required_dirs.append(("LARGE_DIR", LARGE_DIR))
 if not YEARLY_SOURCE:
     required_dirs.insert(0, ("SOURCE_DIR", SOURCE_DIR))
 for dir_label, dir_path in required_dirs:
@@ -201,7 +210,7 @@ def make_upload_name(path, name):
     # 업로더가 뒤에 시각(18자)을 붙여도 유튜브 제목 한도 100자를 넘지 않게 자름
     stem = f"[{prefix}] {stem}"[:82]
     candidate, number = stem + ext, 2
-    while any(os.path.exists(os.path.join(d, candidate)) for d in (UPLOAD_DIR, COMPLETED_DIR)):
+    while any(os.path.exists(os.path.join(d, candidate)) for d in (UPLOAD_DIR, COMPLETED_DIR, LARGE_DIR)):
         candidate = f"{stem}_{number}{ext}"
         number += 1
     return candidate
@@ -214,7 +223,8 @@ def copy_to_upload(path, upload_name):
     partial = os.path.join(incoming, "partial" + os.path.splitext(upload_name)[1])
     try:
         shutil.copy2(path, partial)
-        os.replace(partial, os.path.join(UPLOAD_DIR, upload_name))
+        large = LARGE_MB and os.path.getsize(partial) > LARGE_MB * 1024 * 1024
+        os.replace(partial, os.path.join(LARGE_DIR if large else UPLOAD_DIR, upload_name))
     finally:
         if os.path.exists(partial):
             os.remove(partial)
@@ -307,6 +317,13 @@ def run_workflow(conn):
         except (OSError, IOError) as e:
             print(f"[ERROR] Failed to copy '{path}' to '{UPLOAD_DIR}': {e}", file=sys.stderr)
 
+    # 큰 영상은 여기서 직접 업로드
+    if LARGE_MB:
+        import large_upload
+
+        state_path = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "large_upload.json")
+        summary["large"] = large_upload.upload_folder(LARGE_DIR, COMPLETED_DIR, CREDENTIALS_DB, state_path)
+
     # 3. 완료 확인 (Status 1 -> 2)
     cursor.execute(
         "SELECT filepath, COALESCE(upload_name, filename), history FROM files WHERE status = 1"
@@ -347,6 +364,8 @@ def send_discord_summary(summary, conn):
         f"📤 Uploads 폴더 복사 완료: {summary['copied']}건\n"
         f"✅ 유튜브 업로드 및 완료 처리: {summary['completed']}건"
     )
+    if summary.get("large", (0, 0))[1]:
+        status_text += f"\n⏳ 이어 올리기 대기 중인 큰 영상: {summary['large'][1]}건"
     embed.add_embed_field(name="처리 현황 (24시간)", value=status_text, inline=False)
 
     # DB 통계 추가
