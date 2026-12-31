@@ -88,7 +88,7 @@ Clone or download this repository to your system.
 - `min_size_mb`: Minimum file size in MB to process (default: 100)
 - `webhook_url`: Discord webhook URL for notifications (optional)
 - `stale_days`: The daily report warns when no new file (photos included) has reached the source folders for this many days (optional, default: 0 = off)
-- `large_mb`: Copies larger than this many MB go to `upload_dir/Large` and are sent to YouTube by this script itself with a resumable upload (optional, default: 0 = off). A dropped connection continues where it stopped, in the same run or the next one, and YouTube ends up with one video. Each run uploads for up to 25 minutes
+- `large_mb`: Copies larger than this many MB go to `upload_dir/Large` and are sent to YouTube by this script itself with a resumable upload (optional, default: 0 = off). A dropped connection continues where it stopped, in the same run or the next one, and YouTube ends up with one video. Set it to 1 to send every video this way. Each run uploads for up to 25 minutes
 - `credentials_db`: Path to the database of SJVA's `youtube_upload` plugin, required with `large_mb`. Its login, category and privacy settings are read, never changed. The address of an unfinished upload is kept in `large_upload.json` next to `db_path`, readable only by its owner
 - `extensions`: List of file extensions to monitor
 

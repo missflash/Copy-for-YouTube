@@ -88,6 +88,7 @@ class State:
     def save(self):
         fd = os.open(self.path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), 0o600)  # 시놀로지는 새 파일에 폴더 ACL을 상속시켜 위 권한을 무시함
             json.dump(self.items, f, ensure_ascii=False, indent=1)
             f.flush()
             os.fsync(f.fileno())
