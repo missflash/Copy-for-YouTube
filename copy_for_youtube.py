@@ -30,6 +30,7 @@ with open(CONFIG_FILE, "r", encoding="utf-8") as f:
 
 SOURCE_DIR = config.get("source_dir")
 FIRST_YEAR = config.get("first_year")
+BACKUP_SUBDIR = config.get("backup_subdir")  # 예: iPhone_{year}. 있으면 연도별 백업 폴더를 자동 생성
 UPLOAD_DIR = config.get("upload_dir")
 COMPLETED_DIR = config.get("completed_dir")
 DB_PATH = config.get("db_path")
@@ -46,6 +47,7 @@ if not all([SOURCE_DIR, UPLOAD_DIR, COMPLETED_DIR, DB_PATH]):
     sys.exit(1)
 
 # source_dir에 {year}가 있으면 올해와 작년 폴더를 함께 스캔 (연초에 늦게 동기화되는 작년 영상 대비)
+# 12월에는 백업 위치를 미리 바꾸는 경우를 위해 내년 폴더도 포함
 YEARLY_SOURCE = "{year}" in SOURCE_DIR
 if YEARLY_SOURCE and type(FIRST_YEAR) is not int:
     # first_year가 없으면 DB에 없는 작년 영상이 모두 신규로 잡혀 대량 복사될 수 있음
@@ -53,11 +55,45 @@ if YEARLY_SOURCE and type(FIRST_YEAR) is not int:
     sys.exit(1)
 
 
-def get_source_dirs(year):
+if BACKUP_SUBDIR and not YEARLY_SOURCE:
+    print("Error: 'backup_subdir' needs a source_dir that contains {year}")
+    sys.exit(1)
+
+
+def year_dir(year):
+    return SOURCE_DIR.replace("{year}", str(year))
+
+
+def backup_dir(year):
+    return os.path.join(year_dir(year), BACKUP_SUBDIR.replace("{year}", str(year)))
+
+
+def get_source_dirs(now):
     if not YEARLY_SOURCE:
         return [SOURCE_DIR]
-    years = [y for y in (year, year - 1) if y >= FIRST_YEAR]
-    return [SOURCE_DIR.replace("{year}", str(y)) for y in years]
+    years = [now.year, now.year - 1]
+    if now.month == 12 and os.path.isdir(year_dir(now.year + 1)):
+        years.insert(0, now.year + 1)
+    return [year_dir(y) for y in years if y >= FIRST_YEAR]
+
+
+def prepare_year_dirs(now):
+    """올해(12월에는 내년도) 백업 폴더가 없으면 생성. 이미 있는 폴더는 건드리지 않음"""
+    if not BACKUP_SUBDIR:
+        return
+    for year in [now.year] + ([now.year + 1] if now.month == 12 else []):
+        try:
+            for path in (year_dir(year), backup_dir(year)):
+                if os.path.isdir(path):
+                    continue
+                os.mkdir(path)  # 상위 폴더가 없으면(볼륨 미연결) 실패하도록 한 단계씩 생성
+                print(f"[INFO] Created {path}")
+                # 권한(ACL)은 상위 폴더에서 상속되므로 소유자만 작년 폴더와 맞춤
+                if os.geteuid() == 0 and os.path.isdir(year_dir(year - 1)):
+                    owner = os.stat(year_dir(year - 1))
+                    os.chown(path, owner.st_uid, owner.st_gid)
+        except OSError as e:
+            print(f"[WARN] Cannot prepare backup folder for {year}: {e}", file=sys.stderr)
 
 
 # Ensure required directories exist (create them if necessary)
@@ -202,7 +238,16 @@ def get_last_backup_time(source_dirs):
     return datetime.datetime.fromtimestamp(latest) if latest else None
 
 
-def get_backup_status(source_dirs, now):
+def get_backup_status(now):
+    text = get_last_backup_text(get_source_dirs(now), now)
+    # 새해 폴더가 비어 있으면 아이폰에서 백업 위치를 아직 바꾸지 않은 것
+    if BACKUP_SUBDIR and get_last_backup_time([backup_dir(now.year)]) is None:
+        target = os.path.relpath(backup_dir(now.year), os.path.dirname(year_dir(now.year)))
+        text += f"\n📅 아이폰 Photos 앱의 백업 위치를 {target}(으)로 바꿔 주세요"
+    return text
+
+
+def get_last_backup_text(source_dirs, now):
     last = get_last_backup_time(source_dirs)
     if last is None:
         return "⚠️ 백업된 파일이 없습니다"
@@ -223,7 +268,8 @@ def run_workflow(conn):
     # 1. 신규 파일 스캔
     min_size_bytes = MIN_SIZE_MB * 1024 * 1024
     extensions = EXTENSIONS
-    source_dirs = get_source_dirs(started_at.year)
+    prepare_year_dirs(started_at)
+    source_dirs = get_source_dirs(started_at)
     existing_dirs = [d for d in source_dirs if os.path.isdir(d)]
     for missing in sorted(set(source_dirs) - set(existing_dirs)):
         print(f"[WARN] Source directory not found, skipped: {missing}", file=sys.stderr)
@@ -315,7 +361,7 @@ def send_discord_summary(summary, conn):
     if STALE_DAYS:
         now = datetime.datetime.now()
         embed.add_embed_field(
-            name="아이폰 백업", value=get_backup_status(get_source_dirs(now.year), now), inline=False
+            name="아이폰 백업", value=get_backup_status(now), inline=False
         )
 
     embed.set_timestamp()
