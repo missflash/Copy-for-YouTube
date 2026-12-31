@@ -78,13 +78,17 @@ Clone or download this repository to your system.
 ```
 
 **Configuration Options:**
-- `source_dir`: Directory to monitor for new video files
+- `source_dir`: Directory to monitor for new video files. If the path contains `{year}` (for example `/volume1/photo/MF_{year}`), this year's and last year's folders are both scanned, so nothing needs editing in January. A missing year folder is skipped with a warning, not created
+- `first_year`: Required with `{year}`. Folders older than this year are never scanned, which keeps old videos that are not in the database from being copied all at once
 - `upload_dir`: Target directory where files will be copied
 - `completed_dir`: Directory where processed files are moved
 - `db_path`: Path to SQLite database file
 - `min_size_mb`: Minimum file size in MB to process (default: 100)
 - `webhook_url`: Discord webhook URL for notifications (optional)
+- `stale_days`: The daily report warns when no new file (photos included) has reached the source folders for this many days (optional, default: 0 = off)
 - `extensions`: List of file extensions to monitor
+
+Copies in `upload_dir` are named `[YYMMDD] <original name>` with the capture date, for example `[261218] IMG_8825.MOV`. The date comes from the iPhone's shooting date, then the video's creation time, then the file's modification time.
 
 **Important:** The `config.json` file is excluded from git (via `.gitignore`) to protect your sensitive information.
 
