@@ -230,6 +230,21 @@ class YearlySourceTest(unittest.TestCase):
     def test_backup_subdir_needs_yearly_source(self):
         self.assertEqual(self.run_on("2027-01-01", source="photo/MF_2026", backup_subdir="x").returncode, 1)
 
+    def test_large_videos_go_to_their_own_folder(self):
+        shutil.copy(os.path.join(os.path.dirname(SCRIPT), "large_upload.py"), self.path("large_upload.py"))
+        self.video("photo/MF_2026/iPhone_2026/BIG.MOV", bytes(2 * 1024 * 1024))
+        # 인증 DB가 없어도 복사와 보고는 계속되어야 함
+        result = self.run_on("2026-12-20", "notify", first_year=2026, large_mb=1, credentials_db=self.path("none.db"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(os.listdir(self.path("up/Large")), [EPOCH + "BIG.MOV"])
+        self.assertNotIn("BIG.MOV", self.uploaded())
+        self.assertIn("IMG_2026.MOV", self.uploaded())
+        self.assertIn("큰 영상: 1건", result.stdout)
+        self.assertIn("Large uploads stopped", result.stderr)
+
+    def test_large_mb_needs_credentials(self):
+        self.assertEqual(self.run_on("2026-12-20", first_year=2026, large_mb=1).returncode, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

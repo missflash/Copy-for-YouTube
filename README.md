@@ -88,6 +88,8 @@ Clone or download this repository to your system.
 - `min_size_mb`: Minimum file size in MB to process (default: 100)
 - `webhook_url`: Discord webhook URL for notifications (optional)
 - `stale_days`: The daily report warns when no new file (photos included) has reached the source folders for this many days (optional, default: 0 = off)
+- `large_mb`: Copies larger than this many MB go to `upload_dir/Large` and are sent to YouTube by this script itself with a resumable upload (optional, default: 0 = off). A dropped connection continues where it stopped, in the same run or the next one, and YouTube ends up with one video. Each run uploads for up to 25 minutes
+- `credentials_db`: Path to the database of SJVA's `youtube_upload` plugin, required with `large_mb`. Its login, category and privacy settings are read, never changed. The address of an unfinished upload is kept in `large_upload.json` next to `db_path`, readable only by its owner
 - `extensions`: List of file extensions to monitor
 
 Copies in `upload_dir` are named `[YYMMDD] <original name>` with the capture date, for example `[261218] IMG_8825.MOV`. The date comes from the iPhone's shooting date, then the video's creation time, then the file's modification time.
@@ -104,7 +106,7 @@ chmod 755 copy_for_youtube.sh
 ```
 
 ### Step 4: Verify File Structure
-Keep `copy_for_youtube.py` and `copy_for_youtube.sh` in the same directory. Run both scheduled copy and reporting jobs through the wrapper. It uses `flock` (from util-linux on Linux) to run one job at a time and waits up to 30 minutes when another run is active.
+Keep `copy_for_youtube.py`, `large_upload.py` and `copy_for_youtube.sh` in the same directory. Run both scheduled copy and reporting jobs through the wrapper. It uses `flock` (from util-linux on Linux) to run one job at a time and waits up to 30 minutes when another run is active.
 
 ## Usage
 
