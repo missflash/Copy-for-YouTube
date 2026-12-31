@@ -90,11 +90,11 @@ class YearlySourceTest(unittest.TestCase):
         return sorted(f.replace(EPOCH, "") for f in names if os.path.isfile(os.path.join(up, f)))
 
     def test_first_year_keeps_older_folder_out(self):
-        self.assertEqual(self.run_on("2026-12-31", first_year=2026).returncode, 0)
+        self.assertEqual(self.run_on("2026-11-30", first_year=2026).returncode, 0)
         self.assertEqual(self.uploaded(), ["IMG_2026.MOV"])
 
     def test_new_year_picks_up_both_and_late_files_once(self):
-        self.run_on("2026-12-31", first_year=2026)
+        self.run_on("2026-11-30", first_year=2026)
         self.video("photo/MF_2026/iPhone_2026/LATE.MOV")
         os.remove(self.path("up", EPOCH + "IMG_2026.MOV"))
         self.assertEqual(self.run_on("2027-01-01", first_year=2026).returncode, 0)
@@ -114,7 +114,7 @@ class YearlySourceTest(unittest.TestCase):
         self.assertEqual(self.run_on("2031-01-01", first_year=2026).returncode, 1)
 
     def test_year_without_first_year_is_refused(self):
-        self.assertEqual(self.run_on("2026-12-31").returncode, 1)
+        self.assertEqual(self.run_on("2026-11-30").returncode, 1)
         self.assertEqual(self.uploaded(), [])
 
     def test_fixed_source_dir_still_works(self):
@@ -128,28 +128,28 @@ class YearlySourceTest(unittest.TestCase):
         self.video(folder + "B.MOV", movie(utc))
         self.video(folder + "C.MOV", movie(0))
         self.video(folder + "D.MOV", b"\x00\x00\x00\x20moov\x00\x00")
-        self.assertEqual(self.run_on("2026-12-31", first_year=2026).returncode, 0)
+        self.assertEqual(self.run_on("2026-11-30", first_year=2026).returncode, 0)
         self.assertEqual(self.uploaded(), ["C.MOV", "D.MOV", "IMG_2026.MOV",
                                            "[260701] A.MOV", "[261218] B.MOV"])
         self.assertEqual(os.listdir(self.path("up/.incoming")), [])
 
     def test_completed_follows_the_new_name(self):
-        self.run_on("2026-12-31", first_year=2026)
+        self.run_on("2026-11-30", first_year=2026)
         self.write("up/Complete/IMG_2026.MOV", "an older video with the plain name")
-        self.run_on("2026-12-31", first_year=2026)
+        self.run_on("2026-11-30", first_year=2026)
         self.assertEqual(self.rows("select status from files"), [(1,)])
         os.replace(self.path("up", EPOCH + "IMG_2026.MOV"), self.path("up/Complete", EPOCH + "IMG_2026.MOV"))
-        self.run_on("2026-12-31", first_year=2026)
+        self.run_on("2026-11-30", first_year=2026)
         self.assertEqual(self.rows("select status from files"), [(2,)])
 
     def test_same_name_and_time_gets_a_number(self):
         self.video("photo/MF_2026/other/IMG_2026.MOV")
-        self.run_on("2026-12-31", first_year=2026)
+        self.run_on("2026-11-30", first_year=2026)
         self.assertEqual(self.uploaded(), ["IMG_2026.MOV", "IMG_2026_2.MOV"])
 
     def test_long_name_leaves_room_for_the_title_limit(self):
         self.video("photo/MF_2026/" + "n" * 120 + ".mov")
-        self.run_on("2026-12-31", first_year=2026)
+        self.run_on("2026-11-30", first_year=2026)
         longest = max(len(os.path.splitext(f)[0]) for f in os.listdir(self.path("up")))
         self.assertEqual(longest, 82)
 
@@ -160,7 +160,7 @@ class YearlySourceTest(unittest.TestCase):
                        " detected_at datetime default current_timestamp, history text default '')")
             db.execute("insert into files (filepath, filename, status) values (?, 'IMG_2026.MOV', 1)", (old,))
         self.write("up/Complete/IMG_2026.MOV", "x")
-        self.assertEqual(self.run_on("2026-12-31", first_year=2026).returncode, 0)
+        self.assertEqual(self.run_on("2026-11-30", first_year=2026).returncode, 0)
         self.assertEqual(self.rows("select status, upload_name from files"), [(2, None)])
         self.assertEqual(self.uploaded(), [])
 
@@ -173,6 +173,57 @@ class YearlySourceTest(unittest.TestCase):
         self.assertIn("마지막 백업", fresh)
         self.assertNotIn("멈춘", fresh)
         self.assertNotIn("아이폰 백업", self.run_on(day(5), "notify", source="photo/MF_2026").stdout)
+
+    AUTO = dict(first_year=2026, backup_subdir="iPhone_{year}")
+
+    def test_new_year_folder_is_created(self):
+        shutil.rmtree(self.path("photo/MF_2027"))
+        result = self.run_on("2027-01-01", **self.AUTO)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(os.listdir(self.path("photo/MF_2027")), ["iPhone_2027"])
+        self.assertFalse(os.path.exists(self.path("photo/MF_2028")))
+
+    def test_next_year_folder_is_created_only_in_december(self):
+        shutil.rmtree(self.path("photo/MF_2027"))
+        self.run_on("2026-11-30", **self.AUTO)
+        self.assertFalse(os.path.exists(self.path("photo/MF_2027")))
+        self.run_on("2026-12-01", **self.AUTO)
+        self.assertTrue(os.path.isdir(self.path("photo/MF_2027/iPhone_2027")))
+
+    def test_missing_subfolder_is_added_and_existing_folders_are_untouched(self):
+        shutil.rmtree(self.path("photo/MF_2027/iPhone_2027"))
+        os.chmod(self.path("photo/MF_2026/iPhone_2026"), 0o750)
+        before = os.stat(self.path("photo/MF_2026/iPhone_2026"))
+        self.run_on("2026-12-31", **self.AUTO)
+        after = os.stat(self.path("photo/MF_2026/iPhone_2026"))
+        self.assertTrue(os.path.isdir(self.path("photo/MF_2027/iPhone_2027")))
+        self.assertEqual((before.st_mode, before.st_mtime_ns, before.st_ctime_ns),
+                         (after.st_mode, after.st_mtime_ns, after.st_ctime_ns))
+
+    def test_nothing_is_created_when_the_volume_is_missing(self):
+        shutil.rmtree(self.path("photo"))
+        result = self.run_on("2027-01-01", **self.AUTO)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Cannot prepare", result.stderr)
+        self.assertFalse(os.path.exists(self.path("photo")))
+
+    def test_early_switch_in_december_is_copied_once(self):
+        self.run_on("2026-12-31", **self.AUTO)
+        self.assertEqual(self.uploaded(), ["IMG_2026.MOV", "IMG_2027.MOV"])
+        for name in ("IMG_2026.MOV", "IMG_2027.MOV"):
+            os.remove(self.path("up", EPOCH + name))
+        self.run_on("2027-01-01", **self.AUTO)
+        self.assertEqual(self.uploaded(), [])
+
+    def test_report_asks_to_switch_until_the_new_folder_is_used(self):
+        os.remove(self.path("photo/MF_2027/iPhone_2027/IMG_2027.MOV"))
+        config = dict(self.AUTO, stale_days=3)
+        self.assertIn("MF_2027/iPhone_2027(으)로", self.run_on("2027-01-01", "notify", **config).stdout)
+        self.video("photo/MF_2027/iPhone_2027/IMG_1.HEIC")
+        self.assertNotIn("📅", self.run_on("2027-01-01", "notify", **config).stdout)
+
+    def test_backup_subdir_needs_yearly_source(self):
+        self.assertEqual(self.run_on("2027-01-01", source="photo/MF_2026", backup_subdir="x").returncode, 1)
 
 
 if __name__ == "__main__":
