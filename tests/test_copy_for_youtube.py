@@ -174,6 +174,11 @@ class YearlySourceTest(unittest.TestCase):
         self.assertNotIn("멈춘", fresh)
         self.assertNotIn("아이폰 백업", self.run_on(day(5), "notify", source="photo/MF_2026").stdout)
 
+    def test_synology_preview_copies_are_ignored(self):
+        self.video("photo/MF_2026/iPhone_2026/@eaDir/IMG_2026.MOV/SYNOPHOTO_FILM_H.mp4")
+        self.run_on("2026-11-30", first_year=2026)
+        self.assertEqual(self.uploaded(), ["IMG_2026.MOV"])
+
     AUTO = dict(first_year=2026, backup_subdir="iPhone_{year}")
 
     def test_new_year_folder_is_created(self):
