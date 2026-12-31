@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 import os
+import re
+import struct
 import sys
 import sqlite3
 import shutil
@@ -27,11 +29,13 @@ with open(CONFIG_FILE, "r", encoding="utf-8") as f:
     config = json.load(f)
 
 SOURCE_DIR = config.get("source_dir")
+FIRST_YEAR = config.get("first_year")
 UPLOAD_DIR = config.get("upload_dir")
 COMPLETED_DIR = config.get("completed_dir")
 DB_PATH = config.get("db_path")
 MIN_SIZE_MB = config.get("min_size_mb", 100)
 WEBHOOK_URL = config.get("webhook_url")
+STALE_DAYS = config.get("stale_days", 0)  # 0이면 백업 멈춤 표시를 하지 않음
 EXTENSIONS = tuple(config.get("extensions", (".mp4", ".mov", ".MP4", ".MOV")))
 
 SVR_NAME = socket.gethostname().upper()
@@ -41,12 +45,26 @@ if not all([SOURCE_DIR, UPLOAD_DIR, COMPLETED_DIR, DB_PATH]):
     print("Error: Missing required config values")
     sys.exit(1)
 
+# source_dir에 {year}가 있으면 올해와 작년 폴더를 함께 스캔 (연초에 늦게 동기화되는 작년 영상 대비)
+YEARLY_SOURCE = "{year}" in SOURCE_DIR
+if YEARLY_SOURCE and type(FIRST_YEAR) is not int:
+    # first_year가 없으면 DB에 없는 작년 영상이 모두 신규로 잡혀 대량 복사될 수 있음
+    print("Error: 'first_year' (a number such as 2026) is required when source_dir contains {year}")
+    sys.exit(1)
+
+
+def get_source_dirs(year):
+    if not YEARLY_SOURCE:
+        return [SOURCE_DIR]
+    years = [y for y in (year, year - 1) if y >= FIRST_YEAR]
+    return [SOURCE_DIR.replace("{year}", str(y)) for y in years]
+
+
 # Ensure required directories exist (create them if necessary)
-for dir_label, dir_path in [
-    ("SOURCE_DIR", SOURCE_DIR),
-    ("UPLOAD_DIR", UPLOAD_DIR),
-    ("COMPLETED_DIR", COMPLETED_DIR),
-]:
+required_dirs = [("UPLOAD_DIR", UPLOAD_DIR), ("COMPLETED_DIR", COMPLETED_DIR)]
+if not YEARLY_SOURCE:
+    required_dirs.insert(0, ("SOURCE_DIR", SOURCE_DIR))
+for dir_label, dir_path in required_dirs:
     if not os.path.isdir(dir_path):
         try:
             os.makedirs(dir_path, exist_ok=True)
@@ -73,58 +91,179 @@ def init_db():
             filename TEXT,
             status INTEGER DEFAULT 0,
             detected_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            history TEXT DEFAULT ''
+            history TEXT DEFAULT '',
+            upload_name TEXT
         )
     """
     )
 
-    # 기존 테이블에 history 컬럼이 없으면 추가
-    try:
-        cursor.execute("ALTER TABLE files ADD COLUMN history TEXT DEFAULT ''")
-    except sqlite3.OperationalError:
-        pass  # 이미 존재하면 패스
+    # 기존 테이블에 없는 컬럼 추가
+    for column in ("history TEXT DEFAULT ''", "upload_name TEXT"):
+        try:
+            cursor.execute(f"ALTER TABLE files ADD COLUMN {column}")
+        except sqlite3.OperationalError:
+            pass  # 이미 존재하면 패스
 
     conn.commit()
     return conn
+
+
+# --- 촬영 시각 ---
+def iter_atoms(f, start, end):
+    """MP4/MOV atom을 (종류, 내용 시작, 끝)으로 순회"""
+    while start + 8 <= end:
+        f.seek(start)
+        size, kind = struct.unpack(">I4s", f.read(8))
+        header = 8
+        if size == 1:
+            size = struct.unpack(">Q", f.read(8))[0]
+            header = 16
+        elif size == 0:
+            size = end - start
+        if size < header:
+            return
+        yield kind, start + header, min(start + size, end)
+        start += size
+
+
+def get_capture_time(path):
+    """촬영 시각: 아이폰 촬영 정보 -> 영상 생성 시각(UTC) -> 파일 수정 시각 순으로 사용"""
+    created = None
+    try:
+        with open(path, "rb") as f:
+            for kind, start, end in iter_atoms(f, 0, os.path.getsize(path)):
+                if kind != b"moov":
+                    continue
+                for sub, sub_start, sub_end in iter_atoms(f, start, end):
+                    f.seek(sub_start)
+                    if sub == b"meta":
+                        # com.apple.quicktime.creationdate: 촬영지 현지 시각
+                        found = re.search(
+                            rb"(20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d)[+-]\d\d:?\d\d",
+                            f.read(min(sub_end - sub_start, 1024 * 1024)),
+                        )
+                        if found:
+                            return datetime.datetime.strptime(
+                                found.group(1).decode(), "%Y-%m-%dT%H:%M:%S"
+                            )
+                    elif sub == b"mvhd":
+                        data = f.read(12)
+                        seconds = struct.unpack(">Q", data[4:12])[0] if data[0] == 1 else struct.unpack(">I", data[4:8])[0]
+                        created = seconds - 2082844800  # 1904년 기준 -> 1970년 기준
+                break
+        if created and created > 946684800:  # 2000년 이전 값은 비어 있거나 잘못된 값
+            return datetime.datetime.fromtimestamp(created)
+    except (OSError, struct.error, IndexError, ValueError, OverflowError) as e:
+        print(f"[WARN] Cannot read capture time of '{path}': {e}", file=sys.stderr)
+    return datetime.datetime.fromtimestamp(os.path.getmtime(path))
+
+
+def make_upload_name(path, name):
+    """'[261218] IMG_8825.MOV'처럼 촬영일을 앞에 붙인, 업로드/완료 폴더에 없는 이름"""
+    stem, ext = os.path.splitext(name)
+    prefix = get_capture_time(path).strftime("%y%m%d")
+    # 업로더가 뒤에 시각(18자)을 붙여도 유튜브 제목 한도 100자를 넘지 않게 자름
+    stem = f"[{prefix}] {stem}"[:82]
+    candidate, number = stem + ext, 2
+    while any(os.path.exists(os.path.join(d, candidate)) for d in (UPLOAD_DIR, COMPLETED_DIR)):
+        candidate = f"{stem}_{number}{ext}"
+        number += 1
+    return candidate
+
+
+def copy_to_upload(path, upload_name):
+    """업로더가 복사 중인 파일을 올리지 않도록 하위 폴더에 복사한 뒤 이름만 옮김"""
+    incoming = os.path.join(UPLOAD_DIR, ".incoming")
+    os.makedirs(incoming, exist_ok=True)
+    partial = os.path.join(incoming, "partial" + os.path.splitext(upload_name)[1])
+    try:
+        shutil.copy2(path, partial)
+        os.replace(partial, os.path.join(UPLOAD_DIR, upload_name))
+    finally:
+        if os.path.exists(partial):
+            os.remove(partial)
+
+
+def get_last_backup_time(source_dirs):
+    """소스 폴더에 마지막으로 파일이 들어온 시각 (사진 포함, 썸네일 폴더 제외)"""
+    latest = None
+    for source_dir in source_dirs:
+        for root, dirs, files in os.walk(source_dir):
+            dirs[:] = [d for d in dirs if d != "@eaDir"]
+            for file in files:
+                if file.startswith("."):
+                    continue
+                try:
+                    arrived = os.stat(os.path.join(root, file)).st_ctime
+                except OSError:
+                    continue
+                if latest is None or arrived > latest:
+                    latest = arrived
+    return datetime.datetime.fromtimestamp(latest) if latest else None
+
+
+def get_backup_status(source_dirs, now):
+    last = get_last_backup_time(source_dirs)
+    if last is None:
+        return "⚠️ 백업된 파일이 없습니다"
+    days = (now - last).days
+    text = f"마지막 백업: {last:%Y-%m-%d %H:%M} ({days}일 전)"
+    if days >= STALE_DAYS:
+        return f"⚠️ 백업이 멈춘 것 같습니다. 아이폰에서 Synology Photos를 열어 주세요\n{text}"
+    return f"📱 {text}"
 
 
 # --- 메인 로직 ---
 def run_workflow(conn):
     cursor = conn.cursor()
     summary = {"new": 0, "copied": 0, "completed": 0}
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    started_at = datetime.datetime.now()
+    now = started_at.strftime("%Y-%m-%d %H:%M:%S")
 
     # 1. 신규 파일 스캔
     min_size_bytes = MIN_SIZE_MB * 1024 * 1024
     extensions = EXTENSIONS
-    for root, dirs, files in os.walk(SOURCE_DIR):
-        for file in files:
-            if file.endswith(extensions):
-                full_path = os.path.join(root, file)
-                if os.path.getsize(full_path) >= min_size_bytes:
-                    cursor.execute(
-                        "INSERT OR IGNORE INTO files (filepath, filename, status, history) VALUES (?, ?, 0, ?)",
-                        (full_path, file, ""),
-                    )
-                    if cursor.rowcount > 0:
-                        summary["new"] += 1
+    source_dirs = get_source_dirs(started_at.year)
+    existing_dirs = [d for d in source_dirs if os.path.isdir(d)]
+    for missing in sorted(set(source_dirs) - set(existing_dirs)):
+        print(f"[WARN] Source directory not found, skipped: {missing}", file=sys.stderr)
+    if not existing_dirs:
+        print("Error: No source directory to scan", file=sys.stderr)
+        sys.exit(1)
+
+    for source_dir in existing_dirs:
+        for root, dirs, files in os.walk(source_dir):
+            for file in files:
+                if file.endswith(extensions):
+                    full_path = os.path.join(root, file)
+                    if os.path.getsize(full_path) >= min_size_bytes:
+                        cursor.execute(
+                            "INSERT OR IGNORE INTO files (filepath, filename, status, history) VALUES (?, ?, 0, ?)",
+                            (full_path, file, ""),
+                        )
+                        if cursor.rowcount > 0:
+                            summary["new"] += 1
 
     # 2. 복사 작업 (Status 0 -> 1)
     cursor.execute("SELECT filepath, filename, history FROM files WHERE status = 0")
     for path, name, history in cursor.fetchall():
         try:
-            shutil.copy2(path, os.path.join(UPLOAD_DIR, name))
+            upload_name = make_upload_name(path, name)
+            copy_to_upload(path, upload_name)
             new_history = (history or "") + f"{now} : 0 -> 1\n"
             cursor.execute(
-                "UPDATE files SET status = 1, history = ? WHERE filepath = ?",
-                (new_history, path),
+                "UPDATE files SET status = 1, history = ?, upload_name = ? WHERE filepath = ?",
+                (new_history, upload_name, path),
             )
+            conn.commit()  # 중간에 멈춰도 같은 영상을 다시 복사하지 않게 바로 저장
             summary["copied"] += 1
         except (OSError, IOError) as e:
-            print(f"[ERROR] Failed to copy '{path}' to '{os.path.join(UPLOAD_DIR, name)}': {e}", file=sys.stderr)
+            print(f"[ERROR] Failed to copy '{path}' to '{UPLOAD_DIR}': {e}", file=sys.stderr)
 
     # 3. 완료 확인 (Status 1 -> 2)
-    cursor.execute("SELECT filepath, filename, history FROM files WHERE status = 1")
+    cursor.execute(
+        "SELECT filepath, COALESCE(upload_name, filename), history FROM files WHERE status = 1"
+    )
     for path, name, history in cursor.fetchall():
         if os.path.exists(os.path.join(COMPLETED_DIR, name)):
             new_history = (history or "") + f"{now} : 1 -> 2\n"
@@ -171,6 +310,13 @@ def send_discord_summary(summary, conn):
         f"대기: {stats.get(0, 0)} / 업로드중: {stats.get(1, 0)} / 완료: {stats.get(2, 0)}"
     )
     embed.add_embed_field(name="누적 DB 통계", value=total_stats, inline=False)
+
+    # 아이폰 백업이 멈췄는지 표시
+    if STALE_DAYS:
+        now = datetime.datetime.now()
+        embed.add_embed_field(
+            name="아이폰 백업", value=get_backup_status(get_source_dirs(now.year), now), inline=False
+        )
 
     embed.set_timestamp()
     webhook.add_embed(embed)
